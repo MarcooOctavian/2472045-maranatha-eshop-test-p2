@@ -1,5 +1,5 @@
 import { describe, test, expect, beforeAll, afterAll } from "bun:test";
-import { setupTestDb, getTestPool, teardownTestDb } from "./setup";
+import { setupTestDb, getTestPool, teardownTestDb, resetToSeed } from "./setup";
 import { buildApp } from "../src/app";
 import { adminToken, ADMIN_COOKIE } from "../src/lib/auth";
 import type { Env } from "../src/env";
@@ -12,6 +12,7 @@ beforeAll(async () => {
 });
 
 afterAll(async () => {
+  await resetToSeed();
   await teardownTestDb();
 });
 
@@ -202,5 +203,57 @@ describe("GET /api/admin/orders", () => {
       expect(typeof o.customerEmail).toBe("string");
       expect(typeof o.customerPhone).toBe("string");
     }
+  });
+
+  test("createdAt and paidAt are ISO strings before and after approve", async () => {
+    await resetToSeed();
+    const app = buildApp({ pool, env });
+    const [products] = await pool.query<ProductRow[]>("SELECT id, stock FROM products LIMIT 1");
+    const orderId = await insertOrder(products[0]!.id, 1, "Kaos Test", 85000);
+
+    const isoRegex = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z$/;
+
+    // Sebelum approve: createdAt ISO string, paidAt null
+    const pendingRes = await app.request(`/api/admin/orders/${orderId}`, {
+      headers: { cookie },
+    });
+    expect(pendingRes.status).toBe(200);
+    const pendingBody = (await pendingRes.json()) as {
+      code: string;
+      createdAt: string;
+      paidAt: string | null;
+    };
+    expect(pendingBody.createdAt).toMatch(isoRegex);
+    expect(pendingBody.paidAt).toBeNull();
+
+    // Approve order
+    const approveRes = await app.request(`/api/admin/orders/${orderId}/approve`, {
+      method: "POST",
+      headers: { cookie },
+    });
+    expect(approveRes.status).toBe(200);
+
+    // Setelah approve: paidAt ISO string di admin detail, admin list, dan public order detail
+    const paidAdminRes = await app.request(`/api/admin/orders/${orderId}`, {
+      headers: { cookie },
+    });
+    const paidAdmin = (await paidAdminRes.json()) as { createdAt: string; paidAt: string | null };
+    expect(paidAdmin.createdAt).toMatch(isoRegex);
+    expect(paidAdmin.paidAt).toMatch(isoRegex);
+
+    const paidListRes = await app.request("/api/admin/orders?status=paid", {
+      headers: { cookie },
+    });
+    const paidList = (await paidListRes.json()) as {
+      items: { id: number; createdAt: string; paidAt: string | null }[];
+    };
+    const listed = paidList.items.find((o) => o.id === orderId);
+    expect(listed?.createdAt).toMatch(isoRegex);
+    expect(listed?.paidAt).toMatch(isoRegex);
+
+    const publicRes = await app.request(`/api/orders/${pendingBody.code}`);
+    const publicOrder = (await publicRes.json()) as { createdAt: string; paidAt: string | null };
+    expect(publicOrder.createdAt).toMatch(isoRegex);
+    expect(publicOrder.paidAt).toMatch(isoRegex);
   });
 });

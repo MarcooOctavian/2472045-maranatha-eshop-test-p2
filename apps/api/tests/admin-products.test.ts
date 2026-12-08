@@ -1,5 +1,5 @@
 import { describe, test, expect, beforeAll, afterAll } from "bun:test";
-import { setupTestDb, getTestPool, teardownTestDb } from "./setup";
+import { setupTestDb, getTestPool, teardownTestDb, resetToSeed } from "./setup";
 import { buildApp } from "../src/app";
 import { adminToken, ADMIN_COOKIE } from "../src/lib/auth";
 import { createS3Presigner, type UploadPresigner } from "../src/lib/s3";
@@ -13,6 +13,7 @@ beforeAll(async () => {
 });
 
 afterAll(async () => {
+  await resetToSeed();
   await teardownTestDb();
 });
 
@@ -147,6 +148,92 @@ describe("admin products CRUD", () => {
       body: JSON.stringify({ price: 1 }),
     });
     expect(res404.status).toBe(404);
+  });
+
+  test("update product reflects new values in public list & detail; archive hides from public and unarchive restores", async () => {
+    await resetToSeed();
+    const app = buildApp({ pool, env, uploads: createS3Presigner(env) });
+
+    const createRes = await app.request("/api/admin/products", {
+      method: "POST",
+      headers: { "content-type": "application/json", cookie },
+      body: JSON.stringify({
+        name: "Produk Awal",
+        description: "Deskripsi awal",
+        price: 50000,
+        stock: 10,
+        imageUrl: "https://images.unsplash.com/photo-1?w=800",
+      }),
+    });
+    expect(createRes.status).toBe(201);
+    const { id } = (await createRes.json()) as { id: number };
+
+    // Update field produk sambil tetap aktif
+    const patchRes = await app.request(`/api/admin/products/${id}`, {
+      method: "PATCH",
+      headers: { "content-type": "application/json", cookie },
+      body: JSON.stringify({
+        name: "Produk Diperbarui",
+        description: "Deskripsi baru",
+        price: 75000,
+        stock: 15,
+        imageUrl: "https://images.unsplash.com/photo-2?w=800",
+      }),
+    });
+    expect(patchRes.status).toBe(200);
+
+    const publicList = (await (await app.request("/api/products")).json()) as {
+      items: { id: number; name: string; description: string; price: number; stock: number; imageUrl: string }[];
+    };
+    const found = publicList.items.find((p) => p.id === id);
+    expect(found).toEqual({
+      id,
+      name: "Produk Diperbarui",
+      description: "Deskripsi baru",
+      price: 75000,
+      stock: 15,
+      imageUrl: "https://images.unsplash.com/photo-2?w=800",
+      isActive: true,
+    } as typeof found);
+
+    const detailRes = await app.request(`/api/products/${id}`);
+    expect(detailRes.status).toBe(200);
+    const detail = (await detailRes.json()) as { name: string; price: number };
+    expect(detail.name).toBe("Produk Diperbarui");
+    expect(detail.price).toBe(75000);
+
+    // Arsipkan -> hilang dari list & detail publik, tetap ada di list admin
+    const archiveRes = await app.request(`/api/admin/products/${id}`, {
+      method: "PATCH",
+      headers: { "content-type": "application/json", cookie },
+      body: JSON.stringify({ isActive: false }),
+    });
+    expect(archiveRes.status).toBe(200);
+
+    const publicAfterArchive = (await (await app.request("/api/products")).json()) as {
+      items: { id: number }[];
+    };
+    expect(publicAfterArchive.items.some((p) => p.id === id)).toBe(false);
+    expect((await app.request(`/api/products/${id}`)).status).toBe(404);
+
+    const adminAfterArchive = (await (
+      await app.request("/api/admin/products", { headers: { cookie } })
+    ).json()) as { items: { id: number; isActive: boolean }[] };
+    const adminItem = adminAfterArchive.items.find((p) => p.id === id);
+    expect(adminItem?.isActive).toBe(false);
+
+    // Aktifkan kembali -> muncul lagi di list & detail publik
+    const unarchiveRes = await app.request(`/api/admin/products/${id}`, {
+      method: "PATCH",
+      headers: { "content-type": "application/json", cookie },
+      body: JSON.stringify({ isActive: true }),
+    });
+    expect(unarchiveRes.status).toBe(200);
+    const publicAfterUnarchive = (await (await app.request("/api/products")).json()) as {
+      items: { id: number }[];
+    };
+    expect(publicAfterUnarchive.items.some((p) => p.id === id)).toBe(true);
+    expect((await app.request(`/api/products/${id}`)).status).toBe(200);
   });
 });
 
