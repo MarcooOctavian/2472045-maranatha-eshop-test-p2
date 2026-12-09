@@ -100,3 +100,4 @@ browser ──/api/*──▶ SvelteKit (Vite dev proxy or hooks.server.ts rever
 - Tests hit **real MySQL** (`mysql-test` container, DSN hardcoded `mysql://root:root@localhost:3308/maranatha_test` in `tests/setup.ts`): full migrations + seed on `beforeAll`, `resetToSeed()` (`DELETE` + re-seed) between state-sensitive cases. No coverage tooling, no Playwright/E2E in-repo (only `scripts/smoke.sh`).
 - Pattern: `buildApp({...}).request(path, init)` — add new API tests this way, asserting exact `{ error: "CODE" }` bodies and cookie behavior.
 - Run `bun run check --filter web` (svelte-check) after touching web code; no equivalent exists for API — rely on editor diagnostics or `tsc --noEmit -p apps/api` if needed.
+- Detailed test map, Playwright E2E guide, error contracts, and troubleshooting: see [docs/testing.md](docs/testing.md).
